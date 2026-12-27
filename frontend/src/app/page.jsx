@@ -265,7 +265,7 @@ export default function Home() {
       <style>{css}</style>
 
       {toast && (
-        <div role="status" style={{ ...panel, position: 'fixed', bottom: 20, right: 20, maxWidth: 360, zIndex: 20, display: 'flex', alignItems: 'center', gap: 12,
+        <div role="status" style={{ ...panel, position: 'fixed', top: 20, margin: '0 auto', maxWidth: 360, zIndex: 20, display: 'flex', alignItems: 'center', gap: 12,
           border: `2px solid ${MODES[toast.key].color}`, boxShadow: '0 10px 30px rgba(0,0,0,0.5)', animation: 'slide 0.4s ease' }}>
           <span style={{ fontWeight: 600 }}>🔔 {MODES[toast.key].note}</span>
           <button aria-label="Close" onClick={() => setToast(null)}
