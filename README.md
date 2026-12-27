@@ -16,12 +16,13 @@ A simulation-based prototype of a motor digital twin. A virtual motor produces s
 
 ## How it works
 
-```
-simulator.js  ->  Express server  ->  MongoDB Atlas
-(virtual motor)        ^  |
-                       |  v
-                  Next.js dashboard
-```
+
+<img width="1600" height="900" alt="Motor Digital Twin: healthy, early warning, critical alarm and repair steps" src="https://github.com/user-attachments/assets/6fc435fc-725a-4588-9cb9-72ea62b54091" />
+
+## Demo video
+
+https://github.com/user-attachments/assets/8c9fd62e-c342-497b-9efd-272d885e5d6d
+
 
 ## Thresholds
 
