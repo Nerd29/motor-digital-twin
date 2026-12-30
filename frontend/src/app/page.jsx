@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import WorkOrders from './WorkOrders';
 
 const API = 'http://localhost:5000/api/factory';
 const grid = (min) => ({ display: 'grid', gridTemplateColumns: `repeat(auto-fit, minmax(${min}px, 1fr))`, gap: 14, marginTop: 14 });
@@ -38,7 +39,8 @@ function cylinder(x1, x2, y, z, r, color, sides = 18) {
 }
 
 function motorFaces(m, [x, z], time) {
-  const shake = m.vibration > 4 ? Math.sin(time * 70) * (m.vibration > 6 ? 0.07 : 0.035) : 0;
+  const shaky = m.limits.vibration;
+  const shake = m.vibration > shaky.warning ? Math.sin(time * 70) * (m.vibration > shaky.critical ? 0.07 : 0.035) : 0;
   const body = COLORS[m.status];
   const ox = x + shake;
   const base = box(x, 0.1, z, 3.6, 0.2, 2, '#334155');
@@ -197,7 +199,7 @@ function draw(canvas, motors, view, selected, time, robot) {
     }
     paint(parts);
     // smoke
-    const puffs = m.temperature > 90 ? 14 : m.temperature > 75 ? 6 : 0;
+    const puffs = m.temperature > m.limits.temperature.critical ? 14 : m.temperature > m.limits.temperature.warning ? 6 : 0;
     for (let k = 0; k < puffs; k++) {
       const age = (time * 0.45 + k / puffs) % 1;
       const p = camera([x - 0.9 + ((k * 7) % 10) * 0.2 + age * 0.5, 2.2 + age * 2, z]);
@@ -257,30 +259,7 @@ function draw(canvas, motors, view, selected, time, robot) {
 }
 
 /* ---------- gauges, charts, calculations ---------- */
-// Seconds until the value reaches the limit, if the last readings keep rising (1 reading per second)
-function secondsToLimit(values, limit, minRise) {
-  const last = values.slice(-6);
-  const midX = (last.length - 1) / 2;
-  const midY = last.reduce((a, b) => a + b, 0) / last.length;
-  const top = last.reduce((s, v, i) => s + (i - midX) * (v - midY), 0);
-  const bottom = last.reduce((s, _, i) => s + (i - midX) ** 2, 0);
-  const rise = top / bottom;
-  const now = values.at(-1);
-  if (now >= limit || !(rise > minRise)) return null;
-  return Math.ceil((limit - now) / rise);
-}
-const level = (v, warn, crit) => (v > crit ? COLORS.Critical : v > warn ? COLORS.Warning : COLORS.Healthy);
-
-// Converts a sensor value to a 0-100 score using [value, score] points
-function score(v, points) {
-  if (v <= points[0][0]) return points[0][1];
-  for (let i = 1; i < points.length; i++) {
-    const [x1, y1] = points[i - 1];
-    const [x2, y2] = points[i];
-    if (v <= x2) return y1 + ((v - x1) / (x2 - x1)) * (y2 - y1);
-  }
-  return points.at(-1)[1];
-}
+const level = (v, { warning, critical }) => (v > critical ? COLORS.Critical : v > warning ? COLORS.Warning : COLORS.Healthy);
 
 function Gauge({ name, value, unit, max, color }) {
   const percent = Math.max(0, Math.min(value / max, 1)) * 100;
@@ -397,7 +376,29 @@ export default function Factory() {
     // once a motor is no longer critical, its alarm may ring again
     setSilenced((s) => s.filter((id) => d.motors.find((m) => m.id === id)?.status === 'Critical'));
   };
-  const load = () => fetch(API).then((r) => r.json()).then(update).catch(() => setData(null));
+  const [offline, setOffline] = useState(false);
+  const polling = useRef(false);
+  const load = () => {
+    if (polling.current) return; // never let an older answer arrive after a newer one
+    polling.current = true;
+    fetch(API)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`error ${r.status}`))))
+      .then((d) => { update(d); setOffline(false); })
+      .catch(() => setOffline(true))
+      .finally(() => { polling.current = false; });
+  };
+  // Send a command for a work order or the maintenance mode, then read the new state
+  const command = async (path, body) => {
+    try {
+      const res = await fetch(`${API.replace('/factory', '')}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const reply = await res.json();
+      setMessage(res.ok ? 'Done.' : reply.error || `Backend refused the command (error ${res.status})`);
+      load();
+    } catch (err) {
+      setMessage(`Could not reach the backend: ${err.message}`);
+    }
+  };
+
   // Send a command and write on the screen what happened
   const send = async (path, body) => {
     setMessage('Sending...');
@@ -437,8 +438,8 @@ export default function Factory() {
   }, [soundOn, alarm]);
 
   // motor buzz follows the worst vibration in the factory
-  const worst = Math.max(0, ...(data?.motors.map((m) => m.vibration) ?? []));
-  const buzz = worst > 6 ? 2 : worst > 4 ? 1 : 0;
+  const buzz = data?.motors.some((m) => m.vibration > m.limits.vibration.critical) ? 2
+    : data?.motors.some((m) => m.vibration > m.limits.vibration.warning) ? 1 : 0;
   useEffect(() => {
     if (!soundOn || buzz === 0) return;
     return startBuzz(audio.current, buzz === 2);
@@ -494,21 +495,14 @@ export default function Factory() {
 
   const page = { minHeight: '100vh', background: '#0a1020', color: '#e8eefc', fontFamily: 'system-ui, sans-serif', padding: 20 };
   const btn = (bg) => ({ background: bg, color: 'white', border: 'none', borderRadius: 10, padding: '10px 16px', fontWeight: 600, cursor: 'pointer' });
-  if (!data) return <main style={page}>Data not available. Is the backend running?</main>;
+  if (!data) return <main style={page}>{offline ? 'Data not available. Is the backend running?' : 'Loading...'}</main>;
 
   const motor = data.motors.find((m) => m.id === selected);
   const problems = data.motors.filter((m) => m.status !== 'Healthy');
   const critical = data.motors.find((m) => m.status === 'Critical' && !silenced.includes(m.id));
   const booked = (id) => data.robot.queue.includes(id) || (data.robot.target === id && data.robot.phase !== 'returning');
   const series = (key) => motor.history.map((h) => h[key]);
-  const health = Math.round(Math.min(
-    score(motor.temperature, [[55, 100], [75, 60], [90, 30], [100, 0]]),
-    score(motor.vibration, [[2, 100], [4, 60], [6, 30], [8, 0]]),
-  ));
-  const predictions = [
-    ['temperature', secondsToLimit(series('temperature'), 90, 0.4)],
-    ['vibration', secondsToLimit(series('vibration'), 6, 0.1)],
-  ].filter(([, sec]) => sec !== null && !motor.off);
+  const { health, limits, predictions } = motor; // all calculated by the backend
   const { robot } = data;
   const nameOf = (id) => data.motors.find((m) => m.id === id)?.name;
   const robotText = {
@@ -524,8 +518,8 @@ export default function Factory() {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 10 }}>
           <div role="alertdialog" style={{ ...panel, border: `3px solid ${COLORS.Critical}`, textAlign: 'center', maxWidth: 480 }}>
             <h2 style={{ fontSize: 32, color: COLORS.Critical }}>⚠ WARNING: {critical.name}</h2>
-            {critical.temperature > 90 && <p style={{ fontSize: 20 }}>Overheating: {critical.temperature} °C</p>}
-            {critical.vibration > 6 && <p style={{ fontSize: 20 }}>Abnormal vibration: {critical.vibration} mm/s</p>}
+            {critical.temperature > critical.limits.temperature.critical && <p style={{ fontSize: 20 }}>Overheating: {critical.temperature} °C</p>}
+            {critical.vibration > critical.limits.vibration.critical && <p style={{ fontSize: 20 }}>Abnormal vibration: {critical.vibration} mm/s</p>}
             <p style={{ color: COLORS.Warning, fontWeight: 700, margin: '12px 0 20px' }}>MAINTENANCE REQUIRED</p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
               {!booked(critical.id) && (
@@ -540,6 +534,7 @@ export default function Factory() {
         <div role="status" style={{ ...panel, position: 'fixed', right: 20, bottom: 20, zIndex: 20, maxWidth: 340, borderColor: '#38bdf8' }}>🔔 {message}</div>
       )}
       <div style={{ maxWidth: 1300, margin: '0 auto' }}>
+        {offline && <div role="alert" style={{ ...panel, marginBottom: 10, borderColor: COLORS.Warning, color: COLORS.Warning }}>⚠ Connection to the backend lost. Showing the last values.</div>}
         <header style={{ ...panel, display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
             <h1 style={{ fontSize: 24 }}>Motor Digital Twin · Smart Factory Monitor</h1>
@@ -555,8 +550,7 @@ export default function Factory() {
           <div key={m.id} role="alert" style={{ ...panel, marginTop: 10, borderColor: COLORS[m.status], display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
             <b style={{ color: COLORS[m.status] }}>⚠ {m.name}: {m.status}</b>
             <span style={{ flex: 1 }}>
-              {m.temperature > 75 ? `High temperature (${m.temperature} °C). ` : ''}
-              {m.vibration > 4 ? `High vibration (${m.vibration} mm/s).` : ''}
+              {m.issues.join('. ')}
             </span>
             <button style={btn('#334155')} onClick={() => focus(m.id)}>View</button>
           </div>
@@ -589,22 +583,24 @@ export default function Factory() {
         </div>
 
         <h2 style={{ fontSize: 20, marginTop: 24 }}>{motor.name}: live dashboard</h2>
-        {predictions.map(([name, sec]) => (
+        {predictions.map(({ metric: name, seconds: sec }) => (
           <div key={name} style={{ ...panel, marginTop: 10, borderColor: COLORS.Warning, color: COLORS.Warning }}>
             ⚠ {motor.name} {name} will reach critical level in approximately {sec} seconds
           </div>
         ))}
         <section style={grid(220)}>
-          <Gauge name="Temperature" value={motor.temperature} unit="°C" max={110} color={level(motor.temperature, 75, 90)} />
-          <Gauge name="Vibration" value={motor.vibration} unit="mm/s" max={10} color={level(motor.vibration, 4, 6)} />
+          <Gauge name="Temperature" value={motor.temperature} unit="°C" max={110} color={level(motor.temperature, limits.temperature)} />
+          <Gauge name="Vibration" value={motor.vibration} unit="mm/s" max={10} color={level(motor.vibration, limits.vibration)} />
           <Gauge name="Speed" value={motor.rpm} unit="RPM" max={2000} color="#38bdf8" />
           <Gauge name="Current" value={motor.current} unit="A" max={10} color="#a78bfa" />
         </section>
         <section style={grid(340)}>
-          <Chart title="Temperature (°C)" values={series('temperature')} max={110} limit={90} color="#fb923c" />
-          <Chart title="Vibration (mm/s)" values={series('vibration')} max={10} limit={6} color="#38bdf8" />
+          <Chart title="Temperature (°C)" values={series('temperature')} max={110} limit={limits.temperature.critical} color="#fb923c" />
+          <Chart title="Vibration (mm/s)" values={series('vibration')} max={10} limit={limits.vibration.critical} color="#38bdf8" />
           <Chart title="Current (A)" values={series('current')} max={10} color="#a78bfa" />
         </section>
+
+        <WorkOrders data={data} command={command} panel={panel} btn={btn} colors={COLORS} />
 
         <section style={{ ...panel, marginTop: 14 }}>
           <b>Recent alerts</b>
