@@ -9,7 +9,7 @@ const NEXT = {
 };
 
 export default function WorkOrders({ data, command, panel, btn, colors }) {
-  const { workOrders, mode, technicians } = data;
+  const { workOrders, mode, technicians, motors } = data;
   const small = (bg) => ({ ...btn(bg), padding: '6px 10px', fontSize: 13 });
   const muted = { color: '#8fa3c7', fontSize: 13 };
 
@@ -28,10 +28,15 @@ export default function WorkOrders({ data, command, panel, btn, colors }) {
       {workOrders.slice(0, 8).map((o) => {
         const person = o.assignee?.type === 'technician';
         const step = person && NEXT[o.status];
+        const now = motors.find((m) => m.id === o.motorId)?.status; // the motor right now
         return (
           <div key={o.orderId} style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', padding: '10px 0', borderBottom: '1px solid #22304d' }}>
             <b style={{ width: 100 }}>{o.motor}</b>
-            <span style={{ width: 70, color: colors[o.severity] }}>{o.severity}</span>
+            {/* severity of the order = the worst it has been; the motor may have cooled down since */}
+            <span style={{ width: 110 }}>
+              <span style={{ color: colors[o.severity] }}>Peak: {o.severity}</span>
+              {o.status !== 'Closed' && <span style={{ display: 'block', fontSize: 12, color: colors[now] }}>now: {now}</span>}
+            </span>
             <b style={{ width: 90, color: o.status === 'Closed' ? colors.Healthy : '#38bdf8' }}>{o.status}</b>
             <span style={{ flex: 1, ...muted }}>
               {o.assignee ? o.assignee.name : o.needsAttention ? 'Robot could not fix it. Assign again.' : 'Waiting for an owner'}

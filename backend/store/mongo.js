@@ -6,8 +6,11 @@ const { Schema } = mongoose;
 const Mixed = Schema.Types?.Mixed ?? Object;
 const DAY = 86_400;
 const model = (name, schema, collection) => mongoose.models?.[name] || mongoose.model(name, schema, collection);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// the database is away for now, so the same write can work later
+const isTemporary = (err) => /^Mongo(ose)?(Network|NetworkTimeout|ServerSelection|NotConnected)Error$/.test(err.name) || /buffering timed out/.test(err.message);
 
-export function mongoStore({ retention }) {
+export function mongoStore({ retention }, { retryMs = [1000, 5000, 15000, 30000] } = {}) {
   const plain = { versionKey: false, minimize: false };
 
   const Telemetry = model('MotorTelemetry', new Schema({
@@ -47,8 +50,20 @@ export function mongoStore({ retention }) {
 
   // writes run one after another, so an older copy can never overwrite a newer one
   let queue = Promise.resolve();
-  const write = (job) => {
-    queue = queue.then(job).catch((err) => console.error('Database write failed:', err.message));
+  // keep: records that must not be lost are tried again until the database is back
+  const write = (job, { keep = false } = {}) => {
+    queue = queue.then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await job();
+        } catch (err) {
+          if (err.code === 11000 && attempt > 0) return; // the earlier try had already saved it
+          if (!keep || !isTemporary(err)) return console.error('Database write failed:', err.message);
+          if (attempt === 0) console.error('Database unreachable, will retry:', err.message);
+          await sleep(retryMs[Math.min(attempt, retryMs.length - 1)]);
+        }
+      }
+    });
   };
   const connected = () => mongoose.connection.readyState === 1;
 
@@ -80,15 +95,15 @@ export function mongoStore({ retention }) {
       const alerts = await Alert.find().sort({ time: -1 }).limit(20).lean();
       return { machines, mode: (await Setting.findOne({ key: 'mode' }).lean())?.value, alerts, orders: [...unfinished, ...done] };
     },
-    saveOrder: (order) => write(() => Order.replaceOne({ orderId: order.orderId }, order, { upsert: true })),
-    saveEvent: (event) => write(() => Event.create(event)),
-    saveAlert: (alert) => write(() => Alert.create(alert)),
-    saveMode: (value) => write(() => Setting.updateOne({ key: 'mode' }, { value }, { upsert: true })),
+    saveOrder: (order) => write(() => Order.replaceOne({ orderId: order.orderId }, order, { upsert: true }), { keep: true }),
+    saveEvent: (event) => write(() => Event.create(event), { keep: true }),
+    saveAlert: (alert) => write(() => Alert.create(alert), { keep: true }),
+    saveMode: (value) => write(() => Setting.updateOne({ key: 'mode' }, { value }, { upsert: true }), { keep: true }),
     // readings are skipped while the database is away, instead of piling up in memory
     saveReadings: (samples) => {
       if (connected()) write(() => Telemetry.insertMany(samples.map(({ motorId, motor, ...s }) => ({ ...s, meta: { motorId, motor } }))));
     },
-    saveWindow: (w) => write(() => Window.create(w)),
+    saveWindow: (w) => write(() => Window.create(w), { keep: true }),
     appendWindow: (eventId, sample) => {
       if (connected()) write(() => Window.updateOne({ eventId }, { $push: { samples: sample } }));
     },

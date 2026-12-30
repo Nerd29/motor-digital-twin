@@ -16,7 +16,8 @@ export class Refused extends Error {
 }
 
 const RANK = { Healthy: 0, Warning: 1, Critical: 2 };
-const HAS_JOB = ['Assigned', 'Accepted', 'InProgress']; // a technician with such an order is busy
+// a technician with such an order is busy; Verifying counts, because a failed check sends the job back to them
+const HAS_JOB = ['Assigned', 'Accepted', 'InProgress', 'Verifying'];
 
 export function createMaintenance(deps) {
   const { motors, technicians, settings, store, robot, onVerified, onFault } = deps;
@@ -72,7 +73,8 @@ export function createMaintenance(deps) {
     move(order, 'Assigned', by);
   }
 
-  const freeTechnician = () => technicians.find((t) => ![...active.values()].some((o) => o.assignee?.id === t.id && HAS_JOB.includes(o.status)));
+  const jobOf = (technicianId) => [...active.values()].find((o) => o.assignee?.id === technicianId && HAS_JOB.includes(o.status));
+  const freeTechnician = () => technicians.find((t) => !jobOf(t.id));
 
   function dispatch(order) {
     if (order.status !== 'Open' || order.needsAttention) return;
@@ -151,7 +153,7 @@ export function createMaintenance(deps) {
         if (!order && bad >= config.debounceSeconds) order = open(motor, motor.status);
         if (!order) continue;
 
-        if (order.status !== 'Verifying' && RANK[motor.status] > RANK[order.severity]) {
+        if (RANK[motor.status] > RANK[order.severity]) {
           order.severity = motor.status;
           addEvent(motor, 'escalation', motor.status, { orderId: order.orderId });
           save(order);
@@ -188,6 +190,8 @@ export function createMaintenance(deps) {
       if (type === 'technician') {
         technician = technicians.find((t) => t.id === technicianId);
         if (!technician) throw new Refused(400, 'Unknown technician');
+        const other = jobOf(technician.id);
+        if (other && other !== order) throw new Refused(409, `${technician.name} is busy with ${other.motor}`);
       } else if (type !== 'robot') throw new Refused(400, 'type must be robot or technician');
       if (order.assignee?.type === 'robot') robot.cancel(order.motorId); // never two owners
       order.attempts = 0;

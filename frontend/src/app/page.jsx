@@ -517,7 +517,7 @@ export default function Factory() {
       {critical && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, zIndex: 10 }}>
           <div role="alertdialog" style={{ ...panel, border: `3px solid ${COLORS.Critical}`, textAlign: 'center', maxWidth: 480 }}>
-            <h2 style={{ fontSize: 32, color: COLORS.Critical }}>⚠ WARNING: {critical.name}</h2>
+            <h2 style={{ fontSize: 32, color: COLORS.Critical }}>⚠ CRITICAL: {critical.name}</h2>
             {critical.temperature > critical.limits.temperature.critical && <p style={{ fontSize: 20 }}>Overheating: {critical.temperature} °C</p>}
             {critical.vibration > critical.limits.vibration.critical && <p style={{ fontSize: 20 }}>Abnormal vibration: {critical.vibration} mm/s</p>}
             <p style={{ color: COLORS.Warning, fontWeight: 700, margin: '12px 0 20px' }}>MAINTENANCE REQUIRED</p>
@@ -570,7 +570,7 @@ export default function Factory() {
           <aside style={{ ...panel, flex: '1 1 260px' }}>
             <h2 style={{ fontSize: 20 }}>{motor.name}</h2>
             <p style={{ color: COLORS[motor.status], fontWeight: 700 }}>● {motor.status}</p>
-            <Gauge name="Machine health" value={health} unit="out of 100" max={100} color={health > 60 ? COLORS.Healthy : health > 30 ? COLORS.Warning : COLORS.Critical} />
+            <Gauge name="Machine health" value={health} unit="out of 100" max={100} color={COLORS[motor.status]} />
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
               <button style={btn('#dc2626')} onClick={() => send('fault', { id: motor.id, fault: 'overheat' })}>Overheat</button>
               <button style={btn('#d97706')} onClick={() => send('fault', { id: motor.id, fault: 'vibration' })}>Vibration</button>
